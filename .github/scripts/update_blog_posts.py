@@ -1,55 +1,27 @@
-import json
 import re
 import sys
 import urllib.request
-from datetime import datetime
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 
 README_PATH = "README.md"
 MAX_POSTS = 5
-HASHNODE_API = "https://gql.hashnode.com"
-BLOG_HOST = "blog.victor.co.zm"
-
-QUERY = """
-query PostsByPublication {
-  publication(host: "%s") {
-    posts(first: %d) {
-      edges {
-        node {
-          title
-          url
-          publishedAt
-        }
-      }
-    }
-  }
-}
-""" % (BLOG_HOST, MAX_POSTS)
+FEED_URL = "https://blog.victor.co.zm/rss.xml"  # Hashnode's GraphQL API now requires Pro
 
 
 def fetch_posts():
-    payload = json.dumps({"query": QUERY}).encode()
-    req = urllib.request.Request(
-        HASHNODE_API,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    # Cloudflare 403s the default Python-urllib User-Agent
+    req = urllib.request.Request(FEED_URL, headers={"User-Agent": "engineervix-readme-bot/1.0"})
     with urllib.request.urlopen(req, timeout=15) as response:
-        data = json.loads(response.read())
-
-    edges = data.get("data", {}).get("publication", {}).get("posts", {}).get("edges", [])
-    if not edges:
-        print(f"No posts found in response: {data}")
-        return []
+        root = ET.fromstring(response.read())
 
     posts = []
-    for edge in edges:
-        node = edge.get("node", {})
-        title = node.get("title", "Untitled")
-        url = node.get("url", "")
-        published = node.get("publishedAt", "")
+    for item in root.findall("./channel/item")[:MAX_POSTS]:
+        title = item.findtext("title", "Untitled")
+        url = item.findtext("link", "")
+        published = item.findtext("pubDate", "")
         if published:
-            date = datetime.fromisoformat(published.replace("Z", "+00:00")).strftime("%b %d, %Y")
+            date = parsedate_to_datetime(published).strftime("%b %d, %Y")
             posts.append(f"- [{title}]({url}) — {date}")
         else:
             posts.append(f"- [{title}]({url})")
@@ -62,9 +34,10 @@ def update_readme(posts):
         content = f.read()
 
     post_list = "\n".join(posts)
+    replacement = f"<!-- BLOG-POST-LIST:START -->\n{post_list}\n<!-- BLOG-POST-LIST:END -->"
     new_content = re.sub(
         r"<!-- BLOG-POST-LIST:START -->.*?<!-- BLOG-POST-LIST:END -->",
-        f"<!-- BLOG-POST-LIST:START -->\n{post_list}\n<!-- BLOG-POST-LIST:END -->",
+        lambda _: replacement,  # callable so backslashes in titles aren't read as regex escapes
         content,
         flags=re.DOTALL,
     )
